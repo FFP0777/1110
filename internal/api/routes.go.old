@@ -1,0 +1,210 @@
+package main
+
+import (
+	"singda/internal/handlers"
+	"singda/internal/models"
+
+	"github.com/gin-gonic/gin"
+	swaggerFiles "github.com/swaggo/files"     // swaggerFiles别名用于引用swagger文件服务
+	ginSwagger "github.com/swaggo/gin-swagger" // ginSwagger别名用于引用gin-swagger
+)
+
+const path = "api/v1"
+
+func (app *application) routes() *gin.Engine {
+	router := gin.Default()
+
+	router.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler))
+	router.POST(path+"/login", app.handleLogin)
+	// router.GET(path+"/cases", app.getCaseList)
+
+	// 上傳所有圖片並回傳對應 URLs
+	// router.POST("/api/v1/upload-lease-images", app.uploadLeaseImages)
+	router.POST(path+"/upload-image",
+		handlers.UploadImageHandlerGinLocal(
+			"/app/images/contract",                  // 寫入容器路徑（對應主機 ./images/contract）
+			"https://singda.com.tw/images/contract", // 對外可公開讀取的 URL base
+		),
+	)
+
+	// 需要認證的通用API
+	// 直接掛在 router，不需 token 驗證
+	router.POST(path+"/upload-excel", app.ParseExcelHandler())
+
+	authenticatedRoutes := router.Group("", app.AuthMiddleware())
+	{
+		// API 1.2 staff list
+		authenticatedRoutes.GET(path+"/staffs", app.getStaffList)
+		authenticatedRoutes.GET(path+"/staffs/:staffId", app.getStaffDetailHandler)
+		authenticatedRoutes.PUT(path+"/staffs/:staffId", app.updateStaffHandler)
+		authenticatedRoutes.DELETE(path+"/staffs/:staffId", app.deleteStaffHandler)
+
+		// API 5.1 customers
+		authenticatedRoutes.GET(path+"/customers", app.getCustomerList)
+		authenticatedRoutes.GET(path+"/customers/:customerId", app.getCustomerDetail)
+		authenticatedRoutes.DELETE(path+"/customers/:customerId", app.deleteCustomerHandler)
+
+		// API 6.1 project list
+		authenticatedRoutes.GET(path+"/projects", app.getProjectList)
+		authenticatedRoutes.POST(path+"/projects", app.createProjectHandler)
+		authenticatedRoutes.DELETE(path+"/projects/:projId", app.deleteProjectHandler)
+	}
+
+	// // API 7.1 department list
+	//router.GET(path+"/departments", app.getDepartmentList)
+
+	// // API 7.2 department detail
+	// router.GET(path+"/departments/:deptId", app.getDepartmentDetail)
+
+	// // API 7.3 create department
+	// router.POST(path+"/departments", app.createDepartmentHandler)
+
+	// // API 7.4 update department
+	// router.PUT("/api/v1/departments/:deptId", app.updateDepartmentHandler)
+
+	// // API 7.5 delete department
+	// router.DELETE("/api/v1/departments/:deptId", app.deleteDepartmentHandler)
+
+	// API 9.1 role list
+	// router.GET(path+"/roles", app.getRoleList)
+
+	// 管理端：新增員工
+	admin := router.Group(path+"/admin", app.AuthMiddleware())
+	{
+		admin.POST("/staff", app.createStaff)
+	}
+
+	// ----- departments -----
+	departments := router.Group(path+"/departments", app.AuthMiddleware())
+	{
+		departments.GET("", app.getDepartmentList)                  // GET  /api/v1/departments
+		departments.POST("", app.createDepartmentHandler)           // POST /api/v1/departments
+		departments.GET("/:deptId", app.getDepartmentDetail)        // GET  /api/v1/departments/12
+		departments.PUT("/:deptId", app.updateDepartmentHandler)    // PUT   /api/v1/departments/12
+		departments.DELETE("/:deptId", app.deleteDepartmentHandler) // DELETE /api/v1/departments/12
+	}
+
+	// ----- cases -----
+	cases := router.Group(path+"/cases", app.AuthMiddleware())
+	{
+		cases.GET("", app.getCaseList)                                              // GET  /api/v1/cases
+		cases.POST("", app.createCase)                                              // POST /api/v1/cases
+		cases.GET("/:case_id", app.getCaseById)                                     // GET  /api/v1/cases/12
+		cases.PATCH("/:case_id", app.updateCaseStatus)                              // PATCH /api/v1/cases/12
+		cases.PUT("/:case_id", app.updateCaseHandler)                               // PUT   /api/v1/cases/12
+		cases.GET("/:case_id/invoices", app.getInvoiceListByCase)                   // GET  /api/v1/cases/12/invoices
+		cases.PUT("/:case_id/approve", app.approveCaseHandler)                      // PUT  /api/v1/cases/12/approve
+		cases.GET("/:case_id/repayment_schedule", app.getRepaymentSchedule)         // [試算表] /api/v1/cases/12/repayment_schedule
+		cases.PUT("/:case_id/disbursement", app.updateDisbursementHandler)          // API 3.6 [撥款]PUT /api/v1/cases/12/disbursement
+		cases.PUT("/:case_id/disbursement_data", app.updateDisbursementDataHandler) // API 3.11 [更改撥款資料]PUT /api/v1/cases/12/disbursement_data
+		cases.DELETE("/delete/:case_serial_number", app.deleteCaseHandler)          // API 3.10 [刪除案件]DELETE /api/v1/cases/delete/002510001
+	}
+
+	// ----- invoices -----
+	invoice := router.Group(path+"/invoices", app.AuthMiddleware())
+	{
+		invoice.GET("", app.getInvoiceList) // 發票列表 GET /api/v1/invoices
+		invoice.GET("/:invoiceId", app.getInvoiceDetail)
+		invoice.PUT("/:id/payment", app.updateInvoicePaymentHandler)
+	}
+
+	// ----- accounting -----
+	accounting := router.Group(path+"/accounting", app.AuthMiddleware())
+	{
+		accounting.GET("/invoices", app.getAccountingInvoiceList)
+		accounting.GET("/cases", app.getAccountingCaseList)
+		accounting.GET("/departments", app.getAccountingDepartmentList)
+		accounting.GET("/departments/joint", app.getAccountingDepartmentJointList)
+		accounting.GET("/departments/NPL", app.getAccountingDepartmentNPLList)
+	}
+
+	// 認證相關
+	auth := router.Group(path + "/auth")
+	{
+		auth.GET("/validate", app.validateAccount)  // 驗證員工編號
+		auth.POST("/resend-code", app.resendCode)   // 重新寄送驗證碼
+		auth.POST("/verify-code", app.verifyCode)   // 驗證簡訊碼是否正確
+		auth.POST("/set-password", app.setPassword) // 設定/重設密碼
+		auth.POST("/login", app.handleLogin)        // 登入
+	}
+
+	// 角色管理
+	roles := router.Group(
+		path+"/roles",
+		app.AuthMiddleware(),
+	)
+	{
+		roles.GET(
+			"",
+			app.RBACMiddleware.RequireRbacAllPermissions(string(models.RoleNameAdmin)), // only admin can access
+			app.ABACMiddleware.RequireAbacAllPermissions(string(models.ResourceAbac), string(models.RolePermissionRead)),
+			app.getAllRoles,
+		) // 取得所有角色
+		roles.GET(
+			"/:id",
+			app.ABACMiddleware.RequireAbacAllPermissions(string(models.ResourceAbac), string(models.RolePermissionRead)),
+			app.getRoleByID, // 根據ID取得角色
+		)
+		roles.PATCH(
+			"/:id/policies",
+			app.RBACMiddleware.RequireRbacAllPermissions(string(models.RoleNameAdmin)), // only admin can access
+			app.ABACMiddleware.RequireAbacAllPermissions(string(models.ResourceAbac), string(models.RolePermissionRead), string(models.RolePermissionUpdate)),
+			app.patchRoleAbacPolicy,
+		) // 更新角色的ABAC策略
+		roles.GET(
+			"/:id/staffs",
+			app.RBACMiddleware.RequireRbacAllPermissions(string(models.RoleNameAdmin)), // only admin can access
+			app.ABACMiddleware.RequireAbacAllPermissions(string(models.ResourceAbac), string(models.RolePermissionRead)),
+			app.getRoleStaffs,
+		) // 取得擁有指定角色的所有員工
+	}
+
+	// 員工角色管理
+	staffRoles := router.Group(
+		path+"/staff-roles",
+		app.AuthMiddleware(),
+		app.RBACMiddleware.RequireRbacAllPermissions(string(models.RoleNameAdmin)), // only admin can access
+	)
+	{
+		staffRoles.POST(
+			"/assign",
+			app.ABACMiddleware.RequireAbacAllPermissions(string(models.ResourceStaff), string(models.RolePermissionRead), string(models.RolePermissionCreate)),
+			app.assignStaffRole,
+		) // 分配角色
+		staffRoles.POST(
+			"/unassign",
+			app.ABACMiddleware.RequireAbacAllPermissions(string(models.ResourceStaff), string(models.RolePermissionRead), string(models.RolePermissionDelete)),
+			app.unassignStaffRole,
+		) // 取消分配角色
+		staffRoles.POST(
+			"/batch-assign",
+			app.ABACMiddleware.RequireAbacAllPermissions(string(models.ResourceStaff), string(models.RolePermissionRead), string(models.RolePermissionCreate)),
+			app.batchAssignStaffRoles,
+		) // 批量分配角色
+		staffRoles.GET(
+			"/staff/:staff_id",
+			app.ABACMiddleware.RequireAbacAllPermissions(string(models.ResourceStaff), string(models.RolePermissionRead)),
+			app.getStaffRoles,
+		) // 取得員工的所有角色
+		staffRoles.DELETE(
+			"/staff/:staff_id",
+			app.ABACMiddleware.RequireAbacAllPermissions(string(models.ResourceStaff), string(models.RolePermissionDelete)),
+			app.clearStaffRoles,
+		) // 清除員工的所有角色
+	}
+
+	// 合約相關API - 需要認證
+	contractRoutes := router.Group("", app.AuthMiddleware())
+	{
+		// 從signit傳合約ID過來，直接改狀態
+		contractRoutes.PUT(path+"/contracts/:contractId/sign", app.signCaseHandler)
+		contractRoutes.GET(path+"/contract/:contractId", app.getContractDetail)
+		contractRoutes.POST(path+"/contract/:contractId/sign", app.signContract) //還沒移植
+		contractRoutes.POST(path+"/contract", app.createContractHandler)
+
+		// 特殊操作 API - 僅供測試使用
+		contractRoutes.POST(path+"/operate1", app.clearTestData)
+	}
+
+	return router
+}
